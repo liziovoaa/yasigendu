@@ -351,6 +351,7 @@
       <button id="btnStop" disabled>停止</button>
       <div class="divider"></div>
       <div class="fld">音色
+        <select id="engine" aria-label="朗读引擎"><option value="">系统音色</option><option value="af_heart">Heart · 自然美音（女）</option><option value="am_michael">Michael · 自然美音（男）</option></select>
         <select id="voice"></select>
         <button id="btnReload" title="重新加载语音列表">刷新</button>
         <button id="btnTest" title="用当前音色说一句话，先确认能不能出声">试听</button>
@@ -1410,6 +1411,7 @@ function mkUtt(i){
 }
 
 function stopAll(){
+  naturalStop();
   cancelled = true;
   playing = false; paused = false;
   clearTimeout(gapTimer); gapTimer = null; inGap = false; gapRemain = 0;
@@ -1423,6 +1425,7 @@ function stopAll(){
 }
 
 function armPlay(){
+  if(engine.value)getAudioCtx();
   playing = true; paused = false; pauseWorks = true;
   btnPlay.disabled = true; btnPlay.textContent = '播放中';
   btnPause.disabled = false; btnPause.textContent = '暂停';
@@ -1470,6 +1473,13 @@ function speakFrom(i){
   curIdx = i;
   hl(i);
   setStatus('朗读 ' + (i + 1) + ' / ' + sents.length, true);
+  if(engine.value){
+    naturalRead(ttsText(i),duration=>{
+      ttsDur[i]=duration;updateRecInfo(i);
+      if(mode==='one'){stopAll();setStatus('第 '+(i+1)+' 句读完');return}
+      setStatus('第 '+(i+1)+' 句 → 该你跟读了');scheduleNext(i+1,parseFloat(gapEl.value)*1000);
+    });return;
+  }
   const t0 = Date.now();
   let u;
   try { u = mkUtt(i); }
@@ -1584,6 +1594,10 @@ function speakOne(i){
 
 function togglePause(){
   if (!playing) return;
+  if(engine.value&&!inGap){
+    paused=!paused;btnPause.textContent=paused?'继续':'暂停';
+    if(paused){audioCtx.suspend();setStatus('已暂停')}else{audioCtx.resume();setStatus('继续',true)}return;
+  }
   if (!paused){
     paused = true;
     btnPause.textContent = '继续';
@@ -1641,6 +1655,7 @@ btnPause.onclick = togglePause;
 btnStop.onclick = () => { stopAll(); setStatus('已停止'); };
 $('#btnReload').onclick = () => { fillVoices(); setStatus('已刷新语音列表，共 ' + voices.length + ' 个'); };
 $('#btnTest').onclick = () => {
+  if(engine.value){speakText('Hello. What would you like to practice today?');return}
   if (!voices.length){ fillVoices(); if (!voices.length){ setStatus('没有检测到英语音色 → 打开「语音诊断.html」'); return; } }
   speakText('Hello. This is a quick test. If you can hear this, the voice is working properly.');
 };
@@ -1903,6 +1918,7 @@ function ansP3Text(t){
 
 function speakText(txt, depth){
   if (!txt) return;
+  if(engine.value){stopAll();cancelled=false;armPlay();naturalRead(txt,()=>{stopAll();setStatus('朗读完毕')});return}
   depth = depth || 0;
   stopAll();
   cancelled = false;                 // stopAll 会把 cancelled 置 true，这里必须放开
@@ -2143,5 +2159,6 @@ updateSrcStat();
   }, 250);
 })();
 </script>
+<script src="natural.js"></script>
 </body>
 </html>
