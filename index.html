@@ -1850,6 +1850,7 @@ function readTopic(){
   const txt = (t.kind === 'p1')
     ? (t.en + '. ' + (t.questions || []).join(' '))
     : (t.cue + ' ' + (t.bullets || []).join(' ') + ' ' + (t.p3 || []).join(' '));
+  if(engine.value){speakText(txt);return}
   try { speechSynthesis.cancel(); } catch(e){}
   const u = new SpeechSynthesisUtterance(txt);
   if (curVoice) u.voice = curVoice;
