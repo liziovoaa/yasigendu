@@ -353,6 +353,9 @@
       <div class="fld">音色
         <select id="engine" aria-label="朗读引擎"><option value="">系统音色</option><option value="af_heart">Heart · 自然美音（女）</option><option value="am_michael">Michael · 自然美音（男）</option></select>
         <select id="voice"></select>
+        <button id="packBtn" type="button">下载离线美音包 · 约 118 MB</button>
+        <span id="packState" role="status" style="font-size:12px"></span>
+        <progress id="packProgress" aria-label="离线包下载进度" hidden style="width:90px"></progress>
         <button id="btnReload" title="重新加载语音列表">刷新</button>
         <button id="btnTest" title="用当前音色说一句话，先确认能不能出声">试听</button>
       </div>
@@ -2159,6 +2162,7 @@ updateSrcStat();
   }, 250);
 })();
 </script>
-<script src="natural.js?v=media1"></script>
+<script src="offline-pack.js?v=1"></script>
+<script src="natural.js?v=pack1"></script>
 </body>
 </html>

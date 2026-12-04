@@ -45,7 +45,7 @@ async function naturalRead(text,done){
     if(voice==='af_heart'){
       const clips=await fixedClips(text);
       if(id!==naturalId)return;
-      if(Array.isArray(clips)&&clips.length){
+      if(navigator.onLine&&Array.isArray(clips)&&clips.length){
         let duration=0;
         const next=i=>play('bank-audio/'+clips[i]+'.mp3',seconds=>{
           duration+=seconds;if(i+1<clips.length)next(i+1);else done(duration);
@@ -53,7 +53,12 @@ async function naturalRead(text,done){
         next(0);return;
       }
     }
-    setStatus('首次加载自然美音约 115 MB，文本仅在本机合成…',true);
+    if(!await packAvailable()){
+      if(id===naturalId){stopAll();setStatus('自定义自然美音需要离线包，请先点「下载离线美音包」。');packBtn.focus()}
+      return;
+    }
+    if(id!==naturalId)return;
+    setStatus('正在从本机加载语音引擎…',true);
     naturalWorker??=new Worker('kokoro/worker.js',{type:'module'});naturalPending=true;
     naturalWorker.onerror=e=>fail(e.message);
     naturalWorker.onmessage=async({data})=>{
