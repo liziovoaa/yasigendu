@@ -15,7 +15,8 @@ async function packAvailable(){
   try{return !!(await (await caches.open(PACK_CACHE)).match(marker))}catch{return false}
 }
 const packTotal=packFiles.reduce((n,[,s])=>n+s,0);
-const mirrorModel='https://modelscope.cn/models/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/master/onnx/model_quantized.onnx?download=1';
+const modelPrefix='kokoro/model/';
+const modelMirror='https://modelscope.cn/models/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/master/';
 async function storeFile(cache,key,src,size,signal,progress,mirror){
  const controller=new AbortController(),abort=()=>controller.abort();
  signal.addEventListener('abort',abort,{once:true});
@@ -55,10 +56,11 @@ packBtn.onclick=async()=>{
    for(const [path,size] of packFiles){
      signal.throwIfAborted();const url=new URL(path,location.href).href;
      if(await cache.match(url)){completed+=size;show(completed);continue}
-     const progress=n=>show(completed+n),model=path==='kokoro/model/onnx/model_quantized.onnx';
-     source=model?'魔搭':'原站';progress(0);
-     try{await storeFile(cache,url,model?mirrorModel:url,size,signal,progress,model)}
-     catch(e){if(!model||signal.aborted)throw e;
+     const progress=n=>show(completed+n);
+     const mirror=path.startsWith(modelPrefix)?modelMirror+path.slice(modelPrefix.length)+'?download=1':null;
+     source=mirror?'魔搭':'原站';progress(0);
+     try{await storeFile(cache,url,mirror||url,size,signal,progress,!!mirror)}
+     catch(e){if(!mirror||signal.aborted)throw e;
        source='魔搭未完成，改用原站';progress(0);await storeFile(cache,url,url,size,signal,progress,false)}
      completed+=size;show(completed);
    }
