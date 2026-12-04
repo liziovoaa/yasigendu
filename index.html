@@ -1425,7 +1425,6 @@ function stopAll(){
 }
 
 function armPlay(){
-  if(engine.value)getAudioCtx();
   playing = true; paused = false; pauseWorks = true;
   btnPlay.disabled = true; btnPlay.textContent = '播放中';
   btnPause.disabled = false; btnPause.textContent = '暂停';
@@ -1596,7 +1595,7 @@ function togglePause(){
   if (!playing) return;
   if(engine.value&&!inGap){
     paused=!paused;btnPause.textContent=paused?'继续':'暂停';
-    if(paused){audioCtx.suspend();setStatus('已暂停')}else{audioCtx.resume();setStatus('继续',true)}return;
+    if(paused){media.pause();setStatus('已暂停')}else if(media.hasAttribute('src')){mediaStart()}return;
   }
   if (!paused){
     paused = true;
@@ -2160,6 +2159,6 @@ updateSrcStat();
   }, 250);
 })();
 </script>
-<script src="natural.js"></script>
+<script src="natural.js?v=media1"></script>
 </body>
 </html>
