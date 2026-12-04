@@ -17,6 +17,7 @@ async function packAvailable(){
 const packTotal=packFiles.reduce((n,[,s])=>n+s,0);
 const modelPrefix='kokoro/model/';
 const modelMirror='https://modelscope.cn/models/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/master/';
+const runtimeMirror='https://modelscope.cn/models/liziovoc/yasigendu-voice-runtime/resolve/master/pack-v1/';
 async function storeFile(cache,key,src,size,signal,progress,mirror){
  const controller=new AbortController(),abort=()=>controller.abort();
  signal.addEventListener('abort',abort,{once:true});
@@ -32,7 +33,9 @@ async function storeFile(cache,key,src,size,signal,progress,mirror){
        received+=value.byteLength;arm();progress(size?received:0);c.enqueue(value)}catch(e){c.error(e)}},
      cancel:reason=>reader.cancel(reason)
    });
-   await cache.put(key,new Response(stream,{headers:{'Content-Type':r.headers.get('Content-Type')||'application/octet-stream'}}));
+   const ext=new URL(key).pathname.split('.').pop();
+   const mime={js:'application/javascript',mjs:'application/javascript',html:'text/html; charset=utf-8',wasm:'application/wasm',json:'application/json'};
+   await cache.put(key,new Response(stream,{headers:{'Content-Type':mime[ext]||'application/octet-stream'}}));
  }finally{clearTimeout(timer);signal.removeEventListener('abort',abort);controller.abort()}
 }
 let download;
@@ -57,10 +60,10 @@ packBtn.onclick=async()=>{
      signal.throwIfAborted();const url=new URL(path,location.href).href;
      if(await cache.match(url)){completed+=size;show(completed);continue}
      const progress=n=>show(completed+n);
-     const mirror=path.startsWith(modelPrefix)?modelMirror+path.slice(modelPrefix.length)+'?download=1':null;
-     source=mirror?'魔搭':'原站';progress(0);
-     try{await storeFile(cache,url,mirror||url,size,signal,progress,!!mirror)}
-     catch(e){if(!mirror||signal.aborted)throw e;
+     const mirror=(path.startsWith(modelPrefix)?modelMirror+path.slice(modelPrefix.length):runtimeMirror+path.split('?')[0])+'?download=1';
+     source='魔搭';progress(0);
+     try{await storeFile(cache,url,mirror,size,signal,progress,true)}
+     catch(e){if(signal.aborted)throw e;
        source='魔搭未完成，改用原站';progress(0);await storeFile(cache,url,url,size,signal,progress,false)}
      completed+=size;show(completed);
    }
