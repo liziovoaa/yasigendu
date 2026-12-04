@@ -1480,7 +1480,7 @@ function speakFrom(i){
       ttsDur[i]=duration;updateRecInfo(i);
       if(mode==='one'){stopAll();setStatus('第 '+(i+1)+' 句读完');return}
       setStatus('第 '+(i+1)+' 句 → 该你跟读了');scheduleNext(i+1,parseFloat(gapEl.value)*1000);
-    });return;
+    },mode==='all'&&i+1<sents.length?ttsText(i+1):null);return;
   }
   const t0 = Date.now();
   let u;
