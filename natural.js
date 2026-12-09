@@ -1,5 +1,5 @@
 const engine=document.querySelector('#engine');
-let naturalWorker,naturalId=0,naturalSession=0,naturalPending,lookahead,naturalBytes=0,blobUrl;
+let naturalWorker,engineBusy=false,engineTimer,hintTimer,naturalId=0,naturalBytes=0,blobUrl;
 const media=new Audio(),retryAudio=document.createElement('button');
 retryAudio.textContent='点此播放';retryAudio.hidden=true;statusTxt.after(retryAudio);
 function mediaStart(){
@@ -11,100 +11,234 @@ function mediaStart(){
 }
 retryAudio.onclick=mediaStart;
 const naturalCache=new Map();
-let bankIndex,bankRequest;
+let bankIndex;
 async function fixedClips(text){
   if(!bankIndex)bankIndex=fetch('bank-audio/index.json').then(r=>{
     if(!r.ok)throw Error(r.status);return r.json();
   }).catch(()=>{bankIndex=null;return {}});
   return (await bankIndex)[text.trim()];
 }
+
+/* ===== 语音引擎：代码内嵌，不再依赖外置 kokoro/worker.js =====
+   外置 worker 受 Service Worker 的「缓存优先」策略管辖，改一版要么永远拿旧文件、
+   要么逼用户重下 117MB。内嵌进 natural.js 后，natural.js 本身是网络优先的，
+   改一次就生效，用户零下载。
+   三个针对 iOS 的适配：
+   1) 强制单线程 —— iOS 不允许 worker 内再开 worker，ORT 的 pthread 池会卡死在 session.run；
+   2) 每句合成完立刻回传 —— 不让用户等整段；
+   3) 主线程看门狗 —— worker 被系统静默回收时 onerror 不触发，必须自己兜。 */
+const KOKORO_BASE=new URL('./kokoro/',location.href).href;
+const ENGINE_IDLE_MS=45000;
+const ENGINE_COLD_MS=240000;
+const WORKER_SRC=`
+const BASE='__KOKORO_BASE__';
+const nativeFetch=self.fetch.bind(self);
+self.fetch=(input,init)=>{
+  const src=typeof input==='string'?input:(input&&input.url)||String(input);
+  const prefix='https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/';
+  if(src.indexOf(prefix)===0)return nativeFetch(BASE+'model/'+src.slice(prefix.length),init);
+  return nativeFetch(input,init);
+};
+function pinThreads(env){
+  /* transformers v3 里 wasm 配置挂在 env.backends.onnx.wasm 上，
+     老写法 env.wasmPaths 在 v3 会被忽略 —— 不设对的话 ORT 会跑去
+     cdn.jsdelivr.net 拉 3MB 的 wasm，国内经常卡死在这里，离线包也就白下了。 */
+  try{
+    if(env.wasm){env.wasm.numThreads=1;env.wasm.proxy=false;env.wasm.wasmPaths=BASE+'vendor/'}
+    const o=env.backends&&env.backends.onnx;
+    if(o&&o.wasm){o.wasm.numThreads=1;o.wasm.proxy=false;o.wasm.wasmPaths=BASE+'vendor/'}
+    if('wasmPaths' in env)env.wasmPaths=BASE+'vendor/';
+  }catch(e){}
+}
+function wav16(x){
+  const n=x.length,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
+  const tag=(p,s)=>{for(let i=0;i<s.length;i++)v.setUint8(p+i,s.charCodeAt(i))};
+  tag(0,'RIFF');v.setUint32(4,36+n*2,true);tag(8,'WAVE');tag(12,'fmt ');
+  v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,24000,true);v.setUint32(28,48000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);
+  tag(36,'data');v.setUint32(40,n*2,true);
+  for(let i=0;i<n;i++){const s=Math.max(-1,Math.min(1,x[i]));v.setInt16(44+i*2,s*32767,true)}
+  return new Blob([buf],{type:'audio/wav'});
+}
+/* 句级切分：首句越短，首字延迟越低。110 字符约等于 4~6 秒音频。 */
+function split(t,cap){
+  const out=[];
+  const raw=t.match(/[^.!?\\n]+[.!?]*|[.!?]+/g)||[t];
+  for(let s of raw){
+    s=s.trim();if(!s)continue;
+    if(s.length<=cap){out.push(s);continue}
+    for(let i=0;i<s.length;i+=cap)out.push(s.slice(i,i+cap));
+  }
+  return out.length?out:[t];
+}
+let engine;
+onmessage=async({data:{text,voice}})=>{
+  try{
+    if(!engine){
+      postMessage({note:'正在载入本机语音引擎…'});
+      const mod=await import(BASE+'vendor/kokoro.js');
+      pinThreads(mod.env);
+      engine=await mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{
+        dtype:'q8',device:'wasm',
+        progress_callback:p=>{
+          if(p&&p.status==='progress'&&p.file&&p.file.slice(-5)==='.onnx')postMessage({note:'正在加载模型 · '+Math.round(p.progress)+'%'});
+        }
+      });
+    }
+    const chunks=split(text,110);
+    for(let i=0;i<chunks.length;i++){
+      postMessage({note:'正在合成 · '+(i+1)+' / '+chunks.length});
+      const t0=performance.now();
+      const r=await engine.generate(chunks[i],{voice});
+      postMessage({wav:wav16(r.audio),idx:i,total:chunks.length,ms:Math.round(performance.now()-t0)});
+    }
+    postMessage({done:1});
+  }catch(e){postMessage({error:(e&&e.message)||String(e)})}
+};
+`;
+
+function spawnEngine(){
+  const src=WORKER_SRC.split('__KOKORO_BASE__').join(KOKORO_BASE);
+  const url=URL.createObjectURL(new Blob([src],{type:'text/javascript'}));
+  const w=new Worker(url,{type:'module'});
+  setTimeout(()=>{try{URL.revokeObjectURL(url)}catch(e){}},60000);
+  return w;
+}
+
+/* 同一时刻只跑一个合成任务，所以直接占用 worker 的 onmessage */
+function localStream(text,voice,h){
+  const fresh=!naturalWorker;
+  const w=naturalWorker||(naturalWorker=spawnEngine());
+  let alive=true,warm=false;
+  const stop=()=>{alive=false;clearTimeout(engineTimer);clearTimeout(hintTimer);engineBusy=false};
+  const die=msg=>{
+    if(!alive)return;
+    stop();
+    if(naturalWorker===w)naturalWorker=null;
+    try{w.terminate()}catch(e){}
+    /* kokoro.js 会把音色文件缓存进 kokoro-voices；万一存进去的是空响应，
+       之后每次都会读到空的，永远报 "Tensor's size ... does not match"。
+       这一下清掉，让下次重新取。 */
+    if(/Tensor/i.test(msg)){try{caches.delete('kokoro-voices')}catch(e){}}
+    h.error(msg);
+  };
+  /* 冷启动那一次要装载 92MB 模型并做首次图优化，实测桌面单线程就要几十秒，
+     手机上只会更久 —— 所以首句给 4 分钟，之后才收紧到 45 秒 */
+  const arm=()=>{
+    clearTimeout(engineTimer);
+    engineTimer=setTimeout(
+      ()=>die(warm?'本机语音引擎 45 秒无响应，已停止':'首次合成超过 4 分钟仍未出声，已停止'),
+      warm?ENGINE_IDLE_MS:ENGINE_COLD_MS);
+  };
+  w.onerror=e=>die((e&&e.message)||'语音引擎加载失败');
+  w.onmessage=({data})=>{
+    if(!alive)return;
+    if(data.error)return die(data.error);
+    if(data.wav)warm=true;
+    arm();
+    if(data.note)return h.note(data.note);
+    if(data.wav)return h.part(data.wav,data.idx,data.total);
+    if(data.done){stop();h.done()}
+  };
+  if(fresh)hintTimer=setTimeout(()=>{if(alive&&!warm)h.note('首次合成要先预热模型，可能要等 30–60 秒')},12000);
+  engineBusy=true;arm();
+  w.postMessage({text,voice});
+}
+
 function naturalStop(){
-  ++naturalId;++naturalSession;lookahead=null;
-  bankRequest?.abort();bankRequest=null;
+  ++naturalId;
   media.onended=media.onplaying=media.onerror=media.onwaiting=null;
   media.pause();media.removeAttribute('src');media.load();retryAudio.hidden=true;
   if(blobUrl){URL.revokeObjectURL(blobUrl);blobUrl=null}
-  if(naturalPending){naturalWorker.terminate();naturalWorker=null;naturalPending();naturalPending=null}
+  /* 只在合成途中才销毁引擎：空闲时保留，免得下次又重新装载 92MB 模型 */
+  if(engineBusy){
+    clearTimeout(engineTimer);engineBusy=false;
+    if(naturalWorker){try{naturalWorker.terminate()}catch(e){}naturalWorker=null}
+  }
 }
-function prepareNatural(text,voice){
-  const session=naturalSession,key=JSON.stringify([voice,text]),job={};
-  job.result=(async()=>{
-    if(naturalCache.has(key))return {buf:naturalCache.get(key)};
-    if(voice==='af_heart'){
-      const clips=await fixedClips(text);
-      if(navigator.onLine&&Array.isArray(clips)&&clips.length)return {clips};
-    }
-    if(!await packAvailable())return {missing:true};
-    if(session!==naturalSession)return {};
-    const worker=naturalWorker??=new Worker('kokoro/worker.js',{type:'module'});
-    job.note='正在从本机加载语音引擎…';job.notify?.(job.note);
-    const buf=await new Promise((resolve,reject)=>{
-      naturalPending=()=>reject(new Error('已取消'));
-      worker.onerror=e=>{
-        if(worker!==naturalWorker)return;
-        worker.terminate();naturalWorker=null;naturalPending=null;reject(new Error(e.message));
-      };
-      worker.onmessage=({data})=>{
-        if(session!==naturalSession)return;
-        if(data.note){job.note=data.note;job.notify?.(data.note);return}
-        naturalPending=null;
-        if(data.error)reject(new Error(data.error));else resolve(data.wav);
-      };
-      worker.postMessage({text,voice});
-    });
-    if(session!==naturalSession)return {};
-    naturalCache.set(key,buf);naturalBytes+=buf.size;
-    while(naturalBytes>24*1024*1024){const [k,b]=naturalCache.entries().next().value;naturalCache.delete(k);naturalBytes-=b.size}
-    return {buf};
-  })().catch(error=>({error}));
-  return job;
-}
+
 async function naturalRead(text,done,nextText){
   const id=++naturalId,voice=engine.value,key=JSON.stringify([voice,text]);
   const rate=+rateEl.value||1;
   media.onended=media.onplaying=media.onerror=media.onwaiting=null;
   media.removeAttribute('src');media.load();
   if(blobUrl){URL.revokeObjectURL(blobUrl);blobUrl=null}
-  let started=false;
+  function fail(msg){if(id===naturalId){stopAll();setStatus('自然美音未能播放：'+msg+'。可切换系统音色重试。')}}
   const play=(src,ended=done)=>{
     if(id!==naturalId)return;
-    media.src=src instanceof Blob?(blobUrl=URL.createObjectURL(src)):src;
+    if(src instanceof Blob){
+      if(blobUrl)URL.revokeObjectURL(blobUrl);
+      media.src=blobUrl=URL.createObjectURL(src);
+    }else media.src=src;
     media.playbackRate=rate;
     media.onended=()=>{if(id===naturalId)ended(media.duration/rate)};
     media.onerror=()=>fail('无法读取音频，请检查网络后重试');
     media.onwaiting=()=>{if(id===naturalId&&!paused)setStatus('正在缓冲音频…')};
-    media.onplaying=()=>{if(id===naturalId&&!paused){
+    media.onplaying=()=>{
+      if(id!==naturalId||paused)return;
       retryAudio.hidden=true;setStatus('正在朗读 · '+(voice==='af_heart'?'Heart':'Michael'),true);
-      if(!started&&nextText){started=true;lookahead={key:JSON.stringify([voice,nextText]),job:prepareNatural(nextText,voice)}}
-    }};
+    };
     if(!paused){setStatus('正在准备播放…');mediaStart()}
   };
-  function fail(msg){if(id===naturalId){stopAll();setStatus('自然美音未能播放：'+msg+'。可切换系统音色重试。')}}
   try{
-    const queued=lookahead;lookahead=null;
-    if(queued&&queued.key!==key)await queued.job.result;
-    if(id!==naturalId)return;
-    const job=queued?.key===key?queued.job:prepareNatural(text,voice);
-    job.notify=note=>{if(id===naturalId&&!paused)setStatus(note,true)};
-    if(job.note)job.notify(job.note);
-    const {clips,buf,missing,error}=await job.result;
-    job.notify=null;
-    if(id!==naturalId)return;
-    if(error)throw error;
-    if(clips){
+    if(voice==='af_heart'){
+      const clips=await fixedClips(text);
+      if(navigator.onLine&&Array.isArray(clips)&&clips.length){
         let duration=0;
         const next=i=>play('bank-audio/'+clips[i]+'.mp3',seconds=>{
-          duration+=seconds;if(i+1<clips.length)next(i+1);else done(duration);
+          duration+=seconds;
+          if(i+1<clips.length)next(i+1);else done(duration);
         });
         next(0);return;
+      }
     }
-    if(missing){
+    if(!await packAvailable()){
       if(id===naturalId){stopAll();setStatus('自定义自然美音需要离线包，请先点「下载离线美音包」。');packBtn.focus()}
       return;
     }
-    play(buf);
+    if(id!==naturalId)return;
+
+    const cached=naturalCache.get(key);
+    if(cached){play(cached,d=>{if(id===naturalId)done(d)});return}
+
+    const parts=[],all=[];
+    let qi=0,busy=false,synthDone=false,played=0,reported=false;
+    const finish=()=>{
+      if(reported||!synthDone||busy||qi<parts.length)return;
+      reported=true;
+      if(id===naturalId)done(played);
+    };
+    /* 边收边播：第 1 句一到就出声，不再等整段攒完 */
+    const pump=()=>{
+      if(busy||qi>=parts.length){finish();return}
+      const blob=parts[qi];parts[qi]=null;qi++;busy=true;
+      play(blob,d=>{played+=d;busy=false;pump()});
+    };
+    localStream(text,voice,{
+      note:n=>{if(id===naturalId&&!paused)setStatus(n,true)},
+      part:(blob,idx,total)=>{
+        if(id!==naturalId)return;
+        all.push(blob);parts.push(blob);
+        pump();
+      },
+      done:()=>{
+        synthDone=true;
+        try{
+          const whole=new Blob(all,{type:'audio/wav'});
+          naturalCache.set(key,whole);naturalBytes+=whole.size;
+          while(naturalBytes>24*1024*1024){
+            const it=naturalCache.entries().next().value;
+            if(!it)break;
+            naturalCache.delete(it[0]);naturalBytes-=it[1].size;
+          }
+        }catch(e){}
+        finish();
+      },
+      error:msg=>{synthDone=true;fail(msg)}
+    });
   }catch(e){fail(e.message)}
 }
+
 function syncEngine(){
   voiceSel.hidden=!!engine.value;document.querySelector('#btnReload').hidden=!!engine.value;
   if(engine.value){voiceBadge.textContent='本机自然美音';voiceBadge.className='badge ok'}
