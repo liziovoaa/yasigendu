@@ -11,6 +11,18 @@ function mediaStart(){
 }
 retryAudio.onclick=mediaStart;
 const naturalCache=new Map();
+const mobileSpeech=/Android|iPhone|iPod|iPad/i.test(navigator.userAgent)||
+  (navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+let desktopNext;
+function remember(key,parts){
+  const size=parts.reduce((n,p)=>n+p.size,0);
+  if(size>24*1024*1024||naturalCache.has(key))return;
+  naturalCache.set(key,{parts,size});naturalBytes+=size;
+  while(naturalBytes>24*1024*1024){
+    const [k,v]=naturalCache.entries().next().value;
+    naturalCache.delete(k);naturalBytes-=v.size;
+  }
+}
 let bankIndex;
 async function fixedClips(text){
   if(!bankIndex)bankIndex=fetch('bank-audio/index.json').then(r=>{
@@ -24,7 +36,7 @@ async function fixedClips(text){
    要么逼用户重下 117MB。内嵌进 natural.js 后，natural.js 本身是网络优先的，
    改一次就生效，用户零下载。
    三个针对 iOS 的适配：
-   1) 强制单线程 —— iOS 不允许 worker 内再开 worker，ORT 的 pthread 池会卡死在 session.run；
+   1) 线程由 ORT 按实际可用能力选择；非跨源隔离页面默认单线程；
    2) 每句合成完立刻回传 —— 不让用户等整段；
    3) 主线程看门狗 —— worker 被系统静默回收时 onerror 不触发，必须自己兜。 */
 const KOKORO_BASE=new URL('./kokoro/',location.href).href;
@@ -39,17 +51,6 @@ self.fetch=(input,init)=>{
   if(src.indexOf(prefix)===0)return nativeFetch(BASE+'model/'+src.slice(prefix.length),init);
   return nativeFetch(input,init);
 };
-function pinThreads(env){
-  /* transformers v3 里 wasm 配置挂在 env.backends.onnx.wasm 上，
-     老写法 env.wasmPaths 在 v3 会被忽略 —— 不设对的话 ORT 会跑去
-     cdn.jsdelivr.net 拉 3MB 的 wasm，国内经常卡死在这里，离线包也就白下了。 */
-  try{
-    if(env.wasm){env.wasm.numThreads=1;env.wasm.proxy=false;env.wasm.wasmPaths=BASE+'vendor/'}
-    const o=env.backends&&env.backends.onnx;
-    if(o&&o.wasm){o.wasm.numThreads=1;o.wasm.proxy=false;o.wasm.wasmPaths=BASE+'vendor/'}
-    if('wasmPaths' in env)env.wasmPaths=BASE+'vendor/';
-  }catch(e){}
-}
 function wav16(x){
   const n=x.length,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
   const tag=(p,s)=>{for(let i=0;i<s.length;i++)v.setUint8(p+i,s.charCodeAt(i))};
@@ -72,12 +73,12 @@ function split(t,cap){
   return out.length?out:[t];
 }
 let engine;
-onmessage=async({data:{text,voice}})=>{
+onmessage=async({data:{text,voice,mobile}})=>{
   try{
     if(!engine){
       postMessage({note:'正在载入本机语音引擎…'});
       const mod=await import(BASE+'vendor/kokoro.js');
-      pinThreads(mod.env);
+      mod.env.wasmPaths=BASE+'vendor/';
       engine=await mod.KokoroTTS.from_pretrained('onnx-community/Kokoro-82M-v1.0-ONNX',{
         dtype:'q8',device:'wasm',
         progress_callback:p=>{
@@ -85,7 +86,7 @@ onmessage=async({data:{text,voice}})=>{
         }
       });
     }
-    const chunks=split(text,110);
+    const chunks=split(text,mobile?110:Infinity);
     for(let i=0;i<chunks.length;i++){
       postMessage({note:'正在合成 · '+(i+1)+' / '+chunks.length});
       const t0=performance.now();
@@ -142,11 +143,31 @@ function localStream(text,voice,h){
   };
   if(fresh)hintTimer=setTimeout(()=>{if(alive&&!warm)h.note('首次合成要先预热模型，可能要等 30–60 秒')},12000);
   engineBusy=true;arm();
-  w.postMessage({text,voice});
+  w.postMessage({text,voice,mobile:mobileSpeech});
+}
+
+function prepareDesktop(text,voice,id){
+  const key=JSON.stringify([voice,text]);
+  if(engineBusy||naturalCache.has(key))return;
+  const job={key};desktopNext=job;
+  job.ready=(async()=>{
+    if(voice==='af_heart'){
+      const clips=await fixedClips(text);
+      if(navigator.onLine&&clips?.length)return;
+    }
+    if(!await packAvailable()||desktopNext!==job||id!==naturalId)return;
+    const parts=[];
+    return new Promise(resolve=>{
+      job.cancel=resolve;
+      localStream(text,voice,{note:()=>{},part:b=>parts.push(b),
+        done:()=>{remember(key,parts);resolve(parts)},error:()=>resolve()});
+    });
+  })().catch(()=>undefined);
 }
 
 function naturalStop(){
   ++naturalId;
+  desktopNext?.cancel?.();desktopNext=null;clearTimeout(hintTimer);
   media.onended=media.onplaying=media.onerror=media.onwaiting=null;
   media.pause();media.removeAttribute('src');media.load();retryAudio.hidden=true;
   if(blobUrl){URL.revokeObjectURL(blobUrl);blobUrl=null}
@@ -158,12 +179,21 @@ function naturalStop(){
 }
 
 async function naturalRead(text,done,nextText){
+  const queued=desktopNext;
+  // Discard a speculative lookup that has not reached the worker yet.
+  if(queued&&!queued.cancel)desktopNext=null;
   const id=++naturalId,voice=engine.value,key=JSON.stringify([voice,text]);
   const rate=+rateEl.value||1;
   media.onended=media.onplaying=media.onerror=media.onwaiting=null;
   media.removeAttribute('src');media.load();
   if(blobUrl){URL.revokeObjectURL(blobUrl);blobUrl=null}
   function fail(msg){if(id===naturalId){stopAll();setStatus('自然美音未能播放：'+msg+'。可切换系统音色重试。')}}
+  let heard=false,canPrepare=false,startedNext=false;
+  const prepare=()=>{
+    if(!mobileSpeech&&heard&&canPrepare&&!startedNext&&nextText&&id===naturalId){
+      startedNext=true;prepareDesktop(nextText,voice,id);
+    }
+  };
   const play=(src,ended=done)=>{
     if(id!==naturalId)return;
     if(src instanceof Blob){
@@ -177,13 +207,22 @@ async function naturalRead(text,done,nextText){
     media.onplaying=()=>{
       if(id!==naturalId||paused)return;
       retryAudio.hidden=true;setStatus('正在朗读 · '+(voice==='af_heart'?'Heart':'Michael'),true);
+      heard=true;prepare();
     };
     if(!paused){setStatus('正在准备播放…');mediaStart()}
   };
   try{
+    let prepared;
+    if(queued){
+      const result=await queued.ready;
+      if(id!==naturalId)return;
+      if(queued.key===key)prepared=result;
+      if(desktopNext===queued)desktopNext=null;
+    }
     if(voice==='af_heart'){
       const clips=await fixedClips(text);
       if(navigator.onLine&&Array.isArray(clips)&&clips.length){
+        canPrepare=true;
         let duration=0;
         const next=i=>play('bank-audio/'+clips[i]+'.mp3',seconds=>{
           duration+=seconds;
@@ -198,8 +237,12 @@ async function naturalRead(text,done,nextText){
     }
     if(id!==naturalId)return;
 
-    const cached=naturalCache.get(key);
-    if(cached){play(cached,d=>{if(id===naturalId)done(d)});return}
+    const cached=prepared||naturalCache.get(key)?.parts;
+    if(cached){
+      canPrepare=true;let duration=0;
+      const next=i=>play(cached[i],d=>{duration+=d;if(i+1<cached.length)next(i+1);else done(duration)});
+      next(0);return;
+    }
 
     const parts=[],all=[];
     let qi=0,busy=false,synthDone=false,played=0,reported=false;
@@ -223,15 +266,8 @@ async function naturalRead(text,done,nextText){
       },
       done:()=>{
         synthDone=true;
-        try{
-          const whole=new Blob(all,{type:'audio/wav'});
-          naturalCache.set(key,whole);naturalBytes+=whole.size;
-          while(naturalBytes>24*1024*1024){
-            const it=naturalCache.entries().next().value;
-            if(!it)break;
-            naturalCache.delete(it[0]);naturalBytes-=it[1].size;
-          }
-        }catch(e){}
+        if(id!==naturalId)return;
+        remember(key,all);canPrepare=true;prepare();
         finish();
       },
       error:msg=>{synthDone=true;fail(msg)}
