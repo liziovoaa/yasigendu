@@ -68,7 +68,17 @@ function split(t,cap){
   for(let s of raw){
     s=s.trim();if(!s)continue;
     if(s.length<=cap){out.push(s);continue}
-    for(let i=0;i<s.length;i+=cap)out.push(s.slice(i,i+cap));
+    while(s.length>cap){
+      const target=Math.min(cap,Math.ceil(s.length/Math.ceil(s.length/cap)));
+      const gaps=[...s.matchAll(/\\s+/g)];
+      if(!gaps.length)break;
+      const within=gaps.filter(g=>g.index<=cap);
+      const gap=(within.length?within:[gaps[0]]).reduce((a,b)=>
+        Math.abs(a.index-target)<=Math.abs(b.index-target)?a:b);
+      out.push(s.slice(0,gap.index));
+      s=s.slice(gap.index+gap[0].length);
+    }
+    if(s)out.push(s);
   }
   return out.length?out:[t];
 }

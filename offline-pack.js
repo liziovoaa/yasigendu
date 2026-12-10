@@ -5,7 +5,7 @@ const packFiles=[
  ['kokoro/vendor/kokoro.js',2135146],['kokoro/vendor/ort-wasm-simd-threaded.jsep.mjs',44484],
  ['kokoro/model/voices/af_heart.bin',522240],['kokoro/model/voices/am_michael.bin',522240],
  ['kokoro/model/config.json',44],['kokoro/model/tokenizer.json',3497],['kokoro/model/tokenizer_config.json',113],
- ...['index.html','yasigendu.html','natural.js?v=stream4','offline-pack.js?v=3','题库数据.js','答案数据.js','中文译文.js'].map(p=>[p,0])
+ ...['index.html','yasigendu.html','natural.js?v=stream5','offline-pack.js?v=4','题库数据.js','答案数据.js','中文译文.js'].map(p=>[p,0])
 ];
 const supported=window.isSecureContext&&'serviceWorker' in navigator&&'caches' in window;
 const registration=supported?navigator.serviceWorker.register('./voice-sw.js').catch(()=>null):Promise.resolve(null);
