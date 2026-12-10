@@ -5,7 +5,7 @@ const packFiles=[
  ['kokoro/vendor/kokoro.js',2135146],['kokoro/vendor/ort-wasm-simd-threaded.jsep.mjs',44484],
  ['kokoro/model/voices/af_heart.bin',522240],['kokoro/model/voices/am_michael.bin',522240],
  ['kokoro/model/config.json',44],['kokoro/model/tokenizer.json',3497],['kokoro/model/tokenizer_config.json',113],
- ...['index.html','yasigendu.html','natural.js?v=stream5','offline-pack.js?v=4','题库数据.js','答案数据.js','中文译文.js'].map(p=>[p,0])
+ ...['index.html','yasigendu.html','natural.js?v=stream5','offline-pack.js?v=5','题库数据.js','答案数据.js','中文译文.js'].map(p=>[p,0])
 ];
 const supported=window.isSecureContext&&'serviceWorker' in navigator&&'caches' in window;
 const registration=supported?navigator.serviceWorker.register('./voice-sw.js').catch(()=>null):Promise.resolve(null);
@@ -70,7 +70,10 @@ packBtn.onclick=async()=>{
     catch(e){
       if(signal.aborted)throw e;
       source='魔搭未完成，改用原站';progress(0);
-      try{await storeFile(cache,url,url,size,signal,progress,false)}
+      /* 兜底必须加查询串：Chrome 对无 query 的 .bin 直连会返回 204 空响应
+         （判据是 URL 扩展名，与 Content-Type 无关），不加就永远拿不到音色文件。
+         缓存 key 仍用无 query 的 url，保证后续请求能命中。 */
+      try{await storeFile(cache,url,url+(url.includes('?')?'&':'?')+'v=1',size,signal,progress,false)}
       catch(e2){
         if(signal.aborted)throw e2;
         throw Error('网络中断，请让页面保持在前台，再点「继续下载离线美音包」');
